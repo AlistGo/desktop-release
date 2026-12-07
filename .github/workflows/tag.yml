@@ -2,7 +2,7 @@ name: Tag
 on:
   push:
     tags:
-      - "v*"
+      - "v3.*"
   workflow_dispatch:
 
 jobs:

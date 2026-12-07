@@ -3,6 +3,13 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - ".github/workflows/release_v4.yml"
+      - "scripts/v4-release*"
+      - "README.md"
+      - ".github/workflows/release_beta.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/tag.yml"
   issue_comment:
     types: [created]
   workflow_dispatch:
