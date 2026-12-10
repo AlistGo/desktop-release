@@ -1,172 +1,139 @@
-name: Release Desktop 4
+name: Windows x64 WinFsp customer test
+
 on:
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'New version, e.g. v4.0.1-beta.1 or v4.0.1 (source is pinned from desktop/v3)'
-        required: true
-        type: string
-      source_ref:
-        description: 'Source ref (non-v3 is only allowed in draft-only mode)'
-        default: v3
-        type: string
-      draft_only:
-        description: 'Validate and upload a draft only; do not publish or update beta-v4'
-        default: true
-        type: boolean
+
+env:
+  AD_VERSION: v4.0.1-beta.2
+  ALIST_VERSION: v3.66.0
+  RCLONE_VERSION: v1.76.0
+  TARGET_TRIPLE: x86_64-pc-windows-msvc
+
 permissions:
-  contents: write
+  contents: read
+  packages: read
+
 concurrency:
-  group: desktop-v4-release
-  cancel-in-progress: false
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  prepare:
-    runs-on: ubuntu-latest
-    outputs:
-      source: ${{ steps.plan.outputs.source }}
-      core: ${{ steps.plan.outputs.core }}
-      rclone: ${{ steps.plan.outputs.rclone }}
-      tag: ${{ steps.plan.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: node --test scripts/v4-release.test.mjs
-      - id: plan
-        run: node scripts/v4-release.mjs prepare
-        env:
-          GH_TOKEN: ${{ secrets.MY_TOKEN }}
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-          SOURCE_REF: ${{ inputs.source_ref || 'v3' }}
-          DRAFT_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.draft_only && 'true' || 'false' }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-plan
-          path: plan.json
-          if-no-files-found: error
-  build:
-    needs: prepare
+  check:
+    name: 检查(${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            bundles: app,dmg
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bundles: app,dmg
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            bundles: deb,appimage
-          - os: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
-            bundles: deb,appimage
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundles: nsis,msi
-          - os: windows-latest
-            target: aarch64-pc-windows-msvc
-            bundles: nsis
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
-    env:
-      GITHUB_TOKEN: ${{ secrets.MY_TOKEN }}
-      NODE_AUTH_TOKEN: ${{ secrets.MY_TOKEN }}
-      TARGET_TRIPLE: ${{ matrix.target }}
-      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-      EXPECTED_SOURCE: ${{ needs.prepare.outputs.source }}
-      AD_VERSION: ${{ needs.prepare.outputs.tag }}
-      ALIST_VERSION: ${{ needs.prepare.outputs.core }}
-      RCLONE_VERSION: ${{ needs.prepare.outputs.rclone }}
     steps:
       - uses: actions/checkout@v4
         with:
-          path: pipeline
-      - uses: actions/checkout@v4
-        with:
           repository: AlistGo/desktop
-          ref: ${{ needs.prepare.outputs.source }}
+          ref: 792533e49e880052d31721ba3f809e37fcb61537
           token: ${{ secrets.MY_TOKEN }}
-          path: source
-      - name: Linux dependencies (Tauri 2)
+      # Tauri v2 在 Linux 上需要 webkit2gtk-4.1、托盘用的 ayatana appindicator、图标用的 librsvg,以及 AppImage 打包用的 patchelf
+      - name: Linux 依赖
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      # 不写 version:以 package.json 的 packageManager 为准,避免两处版本漂移(action 在两者都有时会报错)
       - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: source/package.json
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: source/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          components: clippy
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: source/src-tauri -> target
-      - name: Prepare pinned source and sidecars
-        working-directory: source
-        run: |
-          pnpm install --frozen-lockfile
-          node scripts/version.mjs
-          pnpm fetch-core
-          pnpm fetch-rclone
-          pnpm test
-          pnpm build
-      - name: Signed release build
-        working-directory: source
-        run: pnpm tauri build --target "$TARGET_TRIPLE" --bundles '${{ matrix.bundles }}'
+          workspaces: src-tauri -> target
+      - run: pnpm install --frozen-lockfile
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY || secrets.TAURI_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      - name: Collect bundles and checksums
-        working-directory: source
-        run: node ../pipeline/scripts/v4-release.mjs collect
+          NODE_AUTH_TOKEN: ${{ secrets.MY_TOKEN }}
+      - run: node scripts/version.mjs
+      - name: 下载内置核心(externalBin 指向被 gitignore 的二进制,cargo 之前必须先有)
+        run: pnpm fetch-core
         env:
-          BUNDLE_DIR: src-tauri/target/${{ matrix.target }}/release/bundle
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bundles-${{ matrix.target }}
-          path: source/release-assets/*
-          if-no-files-found: error
-          retention-days: 14
-  publish:
-    needs: [prepare, build]
-    runs-on: ubuntu-latest
+          GITHUB_TOKEN: ${{ secrets.MY_TOKEN }}
+      - name: 下载 rclone(同上,externalBin 要求先有)
+        run: pnpm fetch-rclone
+        env:
+          GITHUB_TOKEN: ${{ secrets.MY_TOKEN }}
+      - run: pnpm test
+      - run: pnpm build
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: src-tauri
+      # 测试会启动 examples 下的模拟核心和 rclone，clippy 不会生成可执行文件。
+      - name: 编译测试用核心与 rclone
+        run: cargo build --examples
+        working-directory: src-tauri
+      - run: cargo test
+        working-directory: src-tauri
+
+  bundle:
+    name: 内部测试包(${{ matrix.os }})
+    needs: check
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          repository: AlistGo/desktop
+          ref: 792533e49e880052d31721ba3f809e37fcb61537
+          token: ${{ secrets.MY_TOKEN }}
+      # Tauri v2 在 Linux 上需要 webkit2gtk-4.1、托盘用的 ayatana appindicator、图标用的 librsvg,以及 AppImage 打包用的 patchelf
+      - name: Linux 依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      # 不写 version:以 package.json 的 packageManager 为准,避免两处版本漂移(action 在两者都有时会报错)
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: actions/download-artifact@v4
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
         with:
-          name: release-plan
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: bundles-*
-          path: artifacts
-          merge-multiple: true
-      - run: sudo apt-get update && sudo apt-get install -y minisign
-      - name: Verify all platforms, publish version, advance matching channel
-        run: node scripts/v4-release.mjs publish
+          workspaces: src-tauri -> target
+      - run: pnpm install --frozen-lockfile
         env:
-          GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.MY_TOKEN }}
+      - run: node scripts/version.mjs
+      - run: pnpm fetch-core
+        env:
+          GITHUB_TOKEN: ${{ secrets.MY_TOKEN }}
+      - run: pnpm fetch-rclone
+        env:
+          GITHUB_TOKEN: ${{ secrets.MY_TOKEN }}
+      # 按平台指定安装包类型,与 tauri.conf.json 的 targets 一致且不打 rpm:macOS app+dmg、Windows nsis+msi、Linux deb+appimage
+      # createUpdaterArtifacts 开着时 tauri build 要求 TAURI_SIGNING_PRIVATE_KEY;内部测试包没有私钥,用 --config src-tauri/tauri.nosign.conf.json 关掉(路径相对仓库根目录;正式发版在 desktop-release 里签名)
+      - name: 打包(macOS)
+        if: runner.os == 'macOS'
+        run: pnpm tauri build --bundles app,dmg --config src-tauri/tauri.nosign.conf.json
+      - name: 打包(Windows)
+        if: runner.os == 'Windows'
+        run: pnpm tauri build --bundles nsis,msi --config src-tauri/tauri.nosign.conf.json
+        shell: bash
+      - name: 打包(Linux)
+        if: runner.os == 'Linux'
+        run: pnpm tauri build --bundles deb,appimage --config src-tauri/tauri.nosign.conf.json
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: verification-report
+          name: alist-desktop-${{ matrix.os }}
           path: |
-            plan.json
-            latest.json
-            ghfast.top.proxy.json
-            provenance.json
-            SHA256SUMS
-            verified.json
-          if-no-files-found: warn
+            src-tauri/target/release/bundle/**/*.dmg
+            src-tauri/target/release/bundle/**/*.app.tar.gz
+            src-tauri/target/release/bundle/**/*.msi
+            src-tauri/target/release/bundle/**/*-setup.exe
+            src-tauri/target/release/bundle/**/*.deb
+            src-tauri/target/release/bundle/**/*.AppImage
+          retention-days: 14
+          if-no-files-found: error
