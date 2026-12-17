@@ -1,29 +1,51 @@
 name: Tag
 on:
-  push:
-    tags:
-      - "v3.*"
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      MY_TOKEN:
+        required: true
+    outputs:
+      source:
+        value: ${{ jobs.tag.outputs.source }}
+      core:
+        value: ${{ jobs.tag.outputs.core }}
+      rclone:
+        value: ${{ jobs.tag.outputs.rclone }}
 
 jobs:
   tag:
-    name: Add tag to source repo
+    name: Pin desktop/v2 and sidecars
     runs-on: ubuntu-latest
+    outputs:
+      source: ${{ steps.pin.outputs.source }}
+      core: ${{ steps.pin.outputs.core }}
+      rclone: ${{ steps.pin.outputs.rclone }}
     steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           repository: AlistGo/desktop
+          ref: v2
+          fetch-depth: 0
           token: ${{ secrets.MY_TOKEN }}
 
-      - name: Add tag
+      - id: pin
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config --local user.email "i@nn.ci"
-          git config --local user.name "Andy Hsu"
-          git tag -a ${{ github.ref_name }} -m "${{ github.ref_name }}"
+          tag="$GITHUB_REF_NAME"
+          [[ "$GITHUB_REF_TYPE" == tag && "$tag" =~ ^v3\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          core=$(gh api repos/AlistGo/alist/releases/latest --jq .tag_name)
+          rclone=$(gh api repos/rclone/rclone/releases/latest --jq .tag_name)
+          [[ "$core" =~ ^v3\.[0-9]+\.[0-9]+$ && "$rclone" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
-      - name: Push tags
-        uses: ad-m/github-push-action@master
-        with:
-          github_token: ${{ secrets.MY_TOKEN }}
-          repository: AlistGo/desktop
+          # Retries reuse the source tag even if v2 has advanced.
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            git merge-base --is-ancestor "refs/tags/$tag^{commit}" HEAD
+          else
+            git -c user.name=github-actions -c 'user.email=github-actions[bot]@users.noreply.github.com' tag -a "$tag" -m "$tag" HEAD
+            git push origin "refs/tags/$tag"
+          fi
+          source=$(git rev-parse "refs/tags/$tag^{commit}")
+          printf 'source=%s\ncore=%s\nrclone=%s\n' "$source" "$core" "$rclone" >> "$GITHUB_OUTPUT"

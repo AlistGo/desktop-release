@@ -6,6 +6,7 @@ on:
     paths-ignore:
       - ".github/workflows/release_v4.yml"
       - "scripts/v4-release*"
+      - "scripts/v3-release*"
       - "README.md"
       - ".github/workflows/release_beta.yml"
       - ".github/workflows/release.yml"
@@ -63,6 +64,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: AlistGo/desktop
+          ref: v2
           token: ${{ secrets.MY_TOKEN }}
 
       - name: Install dependencies (ubuntu only)
@@ -72,8 +74,10 @@ jobs:
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev libayatana-appindicator3-dev librsvg2-dev
 
       - name: Rust setup
-        uses: dtolnay/rust-toolchain@stable
+        # Same Tauri v1 lockfile as the stable 3.x builds.
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.99.1
           targets: ${{ matrix.target }}
 
       - name: Rust cache
@@ -171,7 +175,7 @@ jobs:
   build_updater:
     name: "Build updater beta"
     needs: release_beta
-    environment: ${{ github.event.inputs.environment || 'Beta' }}
+    environment: Beta
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -200,7 +204,6 @@ jobs:
           tag_name: beta
           prerelease: true
           make_latest: false
-          allow_updates: true
           fail_on_unmatched_files: true
           files: |
             *.proxy.json
